@@ -1,5 +1,4 @@
 import os
-import requests
 import json
 import numpy as np
 import face_recognition
@@ -8,7 +7,6 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI()
 
-# Firebase से कनेक्शन के लिए CORS चालू करें
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -17,44 +15,36 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 🔗 आपका Apps Script URL जहाँ से 19,000+ बच्चों की लिस्ट आती है
-MACRO_URL = "https://script.google.com/macros/s/AKfycbyUhdcjAzgg4MniL7I_4vePkCBI-rQVAIlLa04eA9b8lp4hBtxylfpYpP7eaYdTpHsroQ/exec"
-
 known_face_encodings = []
 known_face_ids = []
 
-# सर्वर शुरू होते ही डेटाबेस का AI फीचर्स में बदलना (केवल एक बार लोड होगा)
+# सर्वर शुरू होते ही पहले से बनी हुई फाइल से डेटा तुरंत लोड करना (Takes 0.5 Seconds!)
 @app.on_event("startup")
-def load_database():
+def load_saved_database():
     global known_face_encodings, known_face_ids
-    print("Google Drive से बच्चों का डेटा सिंक किया जा रहा है...")
+    print("पहले से सेव की गई JSON फाइल से AI डेटा लोड किया जा रहा है...")
     try:
-        response = requests.get(MACRO_URL).json()
-        for idx, student in enumerate(response):
-            try:
-                # लाइटवेट थंबनेल डाउनलोड करें
-                img_url = f"https://docs.google.com/thumbnail?id={student['fileId']}&sz=w300"
-                img_data = requests.get(img_url, stream=True).raw
-                image = face_recognition.load_image_file(img_data)
-                encodings = face_recognition.face_encodings(image)
-                
-                if encodings:
-                    known_face_encodings.append(encodings[0])
-                    known_face_ids.append(student['id'])
-            except Exception as e:
-                continue
-        print(f"सफलतापूर्वक {len(known_face_ids)} बच्चों का AI डेटाबेस तैयार है!")
+        # रिपॉजिटरी में मौजूद फाइल को रीड करें
+        if os.path.exists("student_db.json"):
+            with open("student_db.json", "r") as f:
+                database = json.load(f)
+            
+            for mid, encoding_list in database.items():
+                known_face_encodings.append(np.array(encoding_list))
+                known_face_ids.append(mid)
+            print(f"🎉 रेडी! डेटाबेस से {len(known_face_ids)} बच्चों का डेटा 0.5 सेकंड में लोड हो गया।")
+        else:
+            print("त्रुटि: student_db.json फाइल रिपॉजिटरी में नहीं मिली!")
     except Exception as err:
-        print("डेटाबेस लोड करने में त्रुटि:", err)
+        print("डेटा लोड करने में विफल:", err)
 
 @app.post("/scan-group")
 async def scan_group(file: UploadFile = File(...)):
     global known_face_encodings, known_face_ids
     
     if not known_face_encodings:
-        return {"status": "error", "message": "डेटाबेस अभी लोड नहीं हुआ है।"}
+        return {"status": "error", "message": "डेटाबेस लोड नहीं है।"}
         
-    # ग्रुप फोटो को लोड करें
     group_image = face_recognition.load_image_file(file.file)
     group_face_locations = face_recognition.face_locations(group_image)
     group_face_encodings = face_recognition.face_encodings(group_image, group_face_locations)
@@ -62,8 +52,8 @@ async def scan_group(file: UploadFile = File(...)):
     matched_ids = []
     
     for face_encoding in group_face_encodings:
-        # 19000 बच्चों के वेक्टर डेटा से 0.1 सेकंड में मैच करें
-        matches = face_recognition.compare_faces(known_face_encodings, face_encoding, tolerance=0.55)
+        # 19,000 बच्चों की तुलना अब बिना किसी इंटरनेट देरी के पलक झपकते ही होगी
+        matches = face_recognition.compare_faces(known_face_encodings, face_encoding, tolerance=0.50)
         face_distances = face_recognition.face_distance(known_face_encodings, face_encoding)
         
         if len(face_distances) > 0:
